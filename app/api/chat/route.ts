@@ -1,7 +1,7 @@
-
 import { NextRequest, NextResponse } from "next/server";
 import { AIProjectClient } from "@azure/ai-projects";
-import { DefaultAzureCredential } from "@azure/identity";
+import { ClientAssertionCredential } from "@azure/identity";
+import { getVercelOidcToken } from "@vercel/oidc";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -11,30 +11,11 @@ const endpoint =
 
 const agentName = "ivory-agent-4jf7tlghtw";
 
-// Initialize Azure client
-const credential = new DefaultAzureCredential();
-
-const projectClient = new AIProjectClient(
-  endpoint,
-  credential
-);
-
-// Bind client to your existing Azure AI agent
-const openai = projectClient.getOpenAIClient({
-  azureConfig: {
-    allowPreview: true,
-    agentName,
-  },
-});
-
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-
     const message =
-      typeof body.message === "string"
-        ? body.message.trim()
-        : "";
+      typeof body.message === "string" ? body.message.trim() : "";
 
     let conversationId =
       typeof body.conversationId === "string"
@@ -48,14 +29,27 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (message.length > 12000) {
-      return NextResponse.json(
-        { error: "Message exceeds 12,000 characters." },
-        { status: 400 }
-      );
-    }
+    const credential = new ClientAssertionCredential(
+      process.env.AZURE_TENANT_ID!,
+      process.env.AZURE_CLIENT_ID!,
+      async () => {
+        return await getVercelOidcToken({
+          audience: "api://AzureADTokenExchange",
+          team: "mahendra97",
+          project: "ivory-agent-vercel-chat",
+        });
+      }
+    );
 
-    // Create conversation for the first message
+    const projectClient = new AIProjectClient(endpoint, credential);
+
+    const openai = projectClient.getOpenAIClient({
+      azureConfig: {
+        allowPreview: true,
+        agentName,
+      },
+    });
+
     if (!conversationId) {
       const conversation = await openai.conversations.create({
         items: [
@@ -69,7 +63,6 @@ export async function POST(request: NextRequest) {
 
       conversationId = conversation.id;
 
-      // Generate agent response
       const response = await openai.responses.create({
         conversation: conversationId,
       });
@@ -81,7 +74,6 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Continue existing conversation
     const response = await openai.responses.create({
       conversation: conversationId,
       input: message,
@@ -92,7 +84,6 @@ export async function POST(request: NextRequest) {
       conversationId,
       reply: response.output_text || "",
     });
-
   } catch (error) {
     console.error("Azure AI Agent Error:", error);
 
@@ -101,9 +92,7 @@ export async function POST(request: NextRequest) {
         success: false,
         error: "Unable to communicate with Azure AI Agent.",
         detail:
-          error instanceof Error
-            ? error.message
-            : "Unknown server error",
+          error instanceof Error ? error.message : "Unknown server error",
       },
       { status: 500 }
     );
